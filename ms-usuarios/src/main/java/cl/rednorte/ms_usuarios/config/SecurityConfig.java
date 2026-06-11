@@ -1,37 +1,34 @@
 package cl.rednorte.ms_usuarios.config;
 
-import cl.rednorte.ms_usuarios.security.FhirAccessDeniedHandler;
-import cl.rednorte.ms_usuarios.security.FhirAuthenticationEntryPoint;
-import cl.rednorte.ms_usuarios.security.JwtAuthenticationFilter;
-import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.convert.converter.Converter;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
-import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 
+/**
+ * ms-usuarios actúa como Resource Server FHIR. NO emite tokens: los valida
+ * contra el JWK set publicado por ms-login-user (en dev: par RSA local del
+ * propio ms-login-user; en prod: el IdP corporativo).
+ *
+ * Los endpoints clínicos requieren un JWT válido con el rol apropiado.
+ */
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
-@RequiredArgsConstructor
 public class SecurityConfig {
-
-    private final FhirAuthenticationEntryPoint authEntryPoint;
-    private final FhirAccessDeniedHandler accessDeniedHandler;
-    private final ObjectProvider<JwtDecoder> jwtDecoderProvider;
-    private final ObjectProvider<UserDetailsService> userDetailsServiceProvider;
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -39,44 +36,50 @@ public class SecurityConfig {
             .csrf(csrf -> csrf.disable())
             .cors(Customizer.withDefaults())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .exceptionHandling(eh -> eh
-                    .authenticationEntryPoint(authEntryPoint)
-                    .accessDeniedHandler(accessDeniedHandler))
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/auth/login", "/auth/otp", "/auth/refresh").permitAll()
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .requestMatchers("/h2-console/**").permitAll()
                 .requestMatchers("/actuator/health", "/actuator/info").permitAll()
-                .requestMatchers("/internal/**").hasRole(cl.rednorte.ms_usuarios.model.Role.INTEGRACION)
                 .anyRequest().authenticated()
             )
-            // H2 console usa frames
-            .headers(h -> h.frameOptions(f -> f.sameOrigin()));
-
-        // El filtro JWT solo se enchufa si están disponibles los beans (perfil dev).
-        JwtDecoder decoder = jwtDecoderProvider.getIfAvailable();
-        UserDetailsService uds = userDetailsServiceProvider.getIfAvailable();
-        if (decoder != null && uds != null) {
-            http.addFilterBefore(new JwtAuthenticationFilter(decoder, uds),
-                    UsernamePasswordAuthenticationFilter.class);
-        }
+            .headers(h -> h
+                    .frameOptions(f -> f.sameOrigin())
+                    .contentTypeOptions(c -> {})
+                    .referrerPolicy(r -> r.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
+                    .httpStrictTransportSecurity(hsts -> hsts
+                            .includeSubDomains(true)
+                            .maxAgeInSeconds(31_536_000))
+            )
+            .oauth2ResourceServer(rs -> rs.jwt(jwt -> jwt
+                    .jwtAuthenticationConverter(jwtAuthenticationConverter())));
         return http.build();
     }
 
     @Bean
-    public PasswordEncoder passwordEncoder() {
-        return new BCryptPasswordEncoder(12);
-    }
-
-    @Bean
-    public CorsFilter corsFilter() {
+    public CorsFilter corsFilter(CorsProperties corsProperties) {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowCredentials(true);
-        config.addAllowedOriginPattern("*");
-        config.addAllowedHeader("*");
-        config.addAllowedMethod("*");
+        config.setAllowCredentials(corsProperties.isAllowCredentials());
+        config.setAllowedOrigins(corsProperties.getAllowedOrigins());
+        config.setAllowedMethods(corsProperties.getAllowedMethods());
+        config.setAllowedHeaders(corsProperties.getAllowedHeaders());
+        config.setMaxAge(corsProperties.getMaxAgeSeconds());
         source.registerCorsConfiguration("/**", config);
         return new CorsFilter(source);
+    }
+
+    /**
+     * El JWT que emite ms-login-user trae los roles en el claim "roles".
+     * Los mapeamos a ROLE_* para que {@code @PreAuthorize("hasRole(...)")}
+     * funcione idéntico que cuando emitíamos los tokens internamente.
+     */
+    @Bean
+    public Converter<Jwt, AbstractAuthenticationToken> jwtAuthenticationConverter() {
+        JwtGrantedAuthoritiesConverter grants = new JwtGrantedAuthoritiesConverter();
+        grants.setAuthoritiesClaimName("roles");
+        grants.setAuthorityPrefix(""); // los nombres ya vienen con prefijo ROLE_
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(grants);
+        return converter;
     }
 }

@@ -30,6 +30,20 @@ public class GlobalExceptionHandler {
         return buildResponse(ex.getMessage(), HttpStatus.UNPROCESSABLE_ENTITY);
     }
 
+    /**
+     * Spring Security: AccessDeniedException lanzada por @PreAuthorize en
+     * controllers. Debe responder 403 (Forbidden), no caer al catch-all 500.
+     */
+    @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)
+    public ResponseEntity<Object> handleAccessDenied(org.springframework.security.access.AccessDeniedException ex) {
+        return buildResponse("Forbidden", HttpStatus.FORBIDDEN);
+    }
+
+    @ExceptionHandler(org.springframework.security.core.AuthenticationException.class)
+    public ResponseEntity<Object> handleAuthn(org.springframework.security.core.AuthenticationException ex) {
+        return buildResponse("Unauthorized", HttpStatus.UNAUTHORIZED);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> handleGeneralException(Exception ex) {
         return buildResponse("Internal Server Error: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
